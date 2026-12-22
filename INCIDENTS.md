@@ -84,3 +84,29 @@ There were two problems:
 It also checks that an unknown user gets 401 and a missing lead gets 404 for every role.
 
 Before the fix, 12 of the 20 tests failed. After the fix, all 31 tests pass.
+
+## 5. Notes show up empty after the latest migration
+
+**Problem**
+After migration 003 ran, the notes on every lead showed up empty.
+
+**How I found it**
+I read `server/migrations/003_notes_content.sql`, `server/seed.js` and the notes queries in `server/app.js`. The app reads notes from the new `content` column (`notes.content AS text`). I checked a copy of the local database: all 399 notes had `content` NULL.
+
+**Root cause**
+- Migration 003 added `content` and then ran `UPDATE notes SET content = body WHERE content IS NOT NULL`. Right after `ADD COLUMN`, every `content` is NULL, so this updated no rows. It should have been `WHERE content IS NULL`. Every note written before 003 kept its text only in `body`.
+- `server/seed.js` still inserted notes with only `body`, so seeded notes were empty too.
+
+**Fix**
+- Migration 003 has already run in production, so I did not edit it. I added `005_backfill_notes_content.sql`: `UPDATE notes SET content = body WHERE content IS NULL`. It only fills notes that have no `content`. Notes written by the current app already have `content` and are not changed, even if it differs from `body`.
+- `server/seed.js` now writes the note text to both `body` and `content`, like the app does.
+- I ran the migrations on a copy of the local database: 399 notes had empty `content` before and 0 after.
+
+**Test**
+`test/notes-migration.test.js`:
+- Applies only migrations 001-003 (from a temp folder), like production. Inserts an old-style note with only `body`, and a newer note whose `content` differs from `body`. Then runs the remaining migrations and checks the old note now has its text in `content`, and the newer note's `content` is unchanged.
+- Runs `server/seed.js` against a temp database and checks no note has empty `content`.
+
+Before the fix, both tests failed (`content: null`, and 399 of 399 seeded notes empty). On the first run after the fix, the seed test failed during cleanup on Windows (`EBUSY`): the temp folder was removed before the database was closed. I now close the database before cleanup. After the fix all 33 tests pass. I also reverted the fix for a moment, and both tests failed again.
+
+To repair an existing database, run `npm run migrate`.
