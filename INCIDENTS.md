@@ -37,3 +37,24 @@ I removed the in-memory counter. `GET /api/stats` now counts rows in the `leads`
 - Leads at 23:59:59.999 IST on the 9th, 00:00 IST and 23:59:59.999 IST on the 10th, and 00:00 IST on the 11th. At 23:45 IST on the 10th the count must be 2. At 00:15 IST on the 11th (still the 10th in UTC) it must be 1.
 
 Against the old `app.js` both tests failed (got 1 instead of 2, and 0 instead of 2). After the fix all 9 tests pass. I first wrote the test with cleanup at the end, and a failed assertion left the servers open and hung the run. I moved cleanup into `t.after` so a failure cannot hang the suite.
+
+## 3. Leads list takes several seconds to load
+
+**Problem**
+With a few hundred leads, the leads list page took several seconds to load.
+
+**How I found it**
+I read `GET /api/leads` in `server/app.js`. It ran one query for the list, then for every lead one query for the owner's name and one query for the note count (an N+1 pattern). The README says each query in production is a network round trip of about 10 ms. I wrote a test that wraps the database and counts every executed query. With the old code, 3 leads took 7 queries and 300 leads took 502 queries (about 5 seconds at 10 ms each).
+
+**Root cause**
+The number of queries grew with the number of leads: up to 2 extra queries per lead.
+
+**Fix**
+`GET /api/leads` now uses one query. It joins `users` for `owner_name` and joins a grouped count of `notes` for `notes_count`. The same `leadScope` access filter and `ORDER BY created_at DESC` are used, and each row has the same fields as before. I added migration `004_lead_list_indexes.sql` with indexes on `notes(lead_id)`, `leads(created_at)` and `leads(team, owner_id)`. I ran the migration on a copy of the seeded database and checked with `EXPLAIN QUERY PLAN` that the query uses `idx_notes_lead_id` and `idx_leads_team_owner`.
+
+**Test**
+`test/leads-list.test.js`:
+- Loads the list with 3 leads and with 300 leads and checks the query count is the same, and at most 2 (one for the signed-in user, one for the list). This failed before the fix (7 vs 502).
+- Checks the response fields, newest-first order, `owner_name`, `notes_count`, and that a member only sees sales leads that are unassigned or assigned to them. This passed before and after the fix, to show nothing changed.
+
+After the fix all 11 tests pass.
