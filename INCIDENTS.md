@@ -110,3 +110,33 @@ I read `server/migrations/003_notes_content.sql`, `server/seed.js` and the notes
 Before the fix, both tests failed (`content: null`, and 399 of 399 seeded notes empty). On the first run after the fix, the seed test failed during cleanup on Windows (`EBUSY`): the temp folder was removed before the database was closed. I now close the database before cleanup. After the fix all 33 tests pass. I also reverted the fix for a moment, and both tests failed again.
 
 To repair an existing database, run `npm run migrate`.
+
+## 6. Thank-you email sent twice and the lead listed twice
+
+**Problem**
+Some people got the thank-you email twice, and their lead showed up twice in the list.
+
+**How I found it**
+I read `POST /api/leads` in `server/app.js` and `web/src/EnquiryForm.jsx`. The form sends a `submission_id` (a UUID that only changes after a successful send), but the server only stored it. There was no unique index on it, and the route sent the email first and inserted the lead after. The README says mobile users often tap Send more than once and several server copies run at the same time. I wrote a test that sends the same form from two app instances at once. Before the fix it failed.
+
+**Root cause**
+Nothing stopped a second request with the same `submission_id`. Each request sent its own email and inserted its own lead. Because the email was sent before the insert (about 25 ms of waiting), double taps overlapped easily. A check in app code alone would not be safe either, because two server copies can check at the same moment.
+
+**Fix**
+- New migration `006_unique_submission_id.sql`. Existing duplicates would make the unique index fail, so the migration first keeps the `submission_id` on the earliest lead and changes later copies to `<submission_id>:dup:<lead id>`. No leads are deleted. Then it creates a unique index on `leads(submission_id)`. Leads without a `submission_id` (NULL) are not affected.
+- `POST /api/leads` now inserts first with `ON CONFLICT (submission_id) DO NOTHING`. If a row was inserted, it sends the email and returns 201. If not, it returns 200 with the existing lead's id and sends no email. The database decides, so this works across server copies.
+- `submission_id` must be a string of 1 to 100 characters if it is sent, otherwise the API returns 400.
+
+**Test**
+`test/idempotency.test.js`:
+- Five requests with the same `submission_id` at the same time, spread over two app instances sharing one database: exactly 1 lead and 1 email, and all responses have the same id.
+- The same request sent twice in a row: 201 then 200 with the same id, 1 lead and 1 email.
+- Different `submission_id`s, or none, still create separate leads and emails.
+- Applies migrations 001-005, inserts duplicate `submission_id`s, then runs the new migration: all 6 leads are still there, the first keeps its id, the copies get different ids, NULLs stay NULL, and the unique index rejects a new duplicate.
+
+Before the fix, the first, second and fourth tests failed (the third passed). After the fix all 37 tests pass.
+
+**Known gap: email fails after the insert**
+I checked this with a mailer that throws. The lead is saved, but the API returns 500 and no email is sent. The form shows an error and keeps the same `submission_id`, so when the user taps Send again, the server finds the existing lead, returns 200, and still sends no email. The lead is not lost, but the thank-you email is never sent. Not fixed yet. A proper fix is to record pending emails in the database and send or retry them from a separate step.
+
+Old duplicate leads are still in the list (with a `:dup:` submission id). They can be reviewed and cleaned up by hand.
