@@ -58,3 +58,29 @@ The number of queries grew with the number of leads: up to 2 extra queries per l
 - Checks the response fields, newest-first order, `owner_name`, `notes_count`, and that a member only sees sales leads that are unassigned or assigned to them. This passed before and after the fix, to show nothing changed.
 
 After the fix all 11 tests pass.
+
+## 4. Sales manager can see Accounts team leads
+
+**Problem**
+A sales manager could see leads that belong to the Accounts team.
+
+**How I found it**
+I read `server/lib/access.js` and every route in `server/app.js` that reads or writes leads or notes: `GET /api/leads`, `GET /api/leads/:id` and `POST /api/leads/:id/notes`. I wrote a test that checks each role on each route. Before the fix, 12 of the 20 tests failed.
+
+**Root cause**
+There were two problems:
+1. In `leadScope`, managers were treated like admins (`where: '1 = 1'`), so they saw every team's leads. The comment in the same file says a manager should only see their own team.
+2. `GET /api/leads/:id` and `POST /api/leads/:id/notes` did not use `leadScope` at all. They loaded the lead by id only. So any signed-in user, including members, could read any lead and its notes, or add a note to it, by changing the id in the URL.
+
+**Fix**
+- `leadScope` now gives managers `leads.team = ?` with their own team. Admin and member rules are unchanged.
+- I added `findLeadForUser(user, id)` in `server/app.js`. It loads a lead by id using the same `leadScope` filter. Both `/:id` routes use it. A lead outside the user's scope returns 404 `Lead not found`, the same as a lead that does not exist, so users cannot tell whether it exists. For notes, nothing is written.
+
+**Test**
+`test/access.test.js` creates an admin, a manager and two members in sales, and a manager and a member in accounts. It creates sales leads (unassigned, assigned to each sales member) and accounts leads (unassigned, assigned). For every user it checks:
+- `GET /api/leads` returns exactly the leads that user may see.
+- `GET /api/leads/:id` returns 200 for each in-scope lead and 404 for each out-of-scope lead.
+- `POST /api/leads/:id/notes` returns 201 for in-scope leads and 404 for out-of-scope leads, and no note is saved on a 404.
+It also checks that an unknown user gets 401 and a missing lead gets 404 for every role.
+
+Before the fix, 12 of the 20 tests failed. After the fix, all 31 tests pass.
