@@ -71,7 +71,7 @@ Add a new numbered file to `server/migrations/`. The runner records each applied
 
 ## Production
 
-- The API runs on AWS Lambda in the Mumbai region (ap-south-1), so the server clock is in IST.
+- The API runs on AWS Lambda in the Mumbai region (ap-south-1), but Lambda's clock is UTC by default, not IST. Code must not rely on the server timezone.
 - Lambda runs several copies of the API at the same time and routes each request to any of them. Copies that sit idle are frozen and later shut down.
 - The database is a hosted SQLite service. Every query is a network round trip of about 10 ms.
 - A scheduler calls `POST /api/internal/digest` every day at 9:00 AM IST.
